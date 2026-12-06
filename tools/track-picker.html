@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>操场选点 · 生成校园跑 KML</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden;
+    font: 14px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: #111; color: #eee; }
+  #map { position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+    touch-action: none; cursor: crosshair; }
+  #panel { position: absolute; right: 12px; top: 12px; width: 330px; max-height: calc(100% - 24px);
+    overflow-y: auto; background: rgba(22,24,28,.94); border: 1px solid #333; border-radius: 12px;
+    padding: 12px; backdrop-filter: blur(6px); box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+  #panel h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #9ad; letter-spacing: .5px; }
+  .row { display: flex; align-items: center; gap: 6px; margin: 7px 0; }
+  .row label { flex: 0 0 76px; color: #9aa; font-size: 12px; }
+  .row input[type=number], .row input[type=text], .row select {
+    flex: 1; min-width: 0; background: #1b1e24; color: #eee; border: 1px solid #3a3f48;
+    border-radius: 6px; padding: 5px 7px; font-size: 13px; }
+  .row input[type=range] { flex: 1; min-width: 0; accent-color: #3ea6ff; }
+  .val { flex: 0 0 62px; text-align: right; font-variant-numeric: tabular-nums; color: #cfd8e3; font-size: 12px; }
+  button { background: #262b33; color: #dfe7f2; border: 1px solid #3a4049; border-radius: 7px;
+    padding: 6px 10px; font-size: 13px; cursor: pointer; }
+  button:hover { background: #2f353f; }
+  button.primary { background: #1d6fd6; border-color: #2a80ea; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #2480ef; }
+  button.on { background: #b8860b; border-color: #d9a520; color: #fff; }
+  .hint { color: #8b94a0; font-size: 11.5px; line-height: 1.45; margin-top: 6px; }
+  .stat { margin-top: 8px; padding: 7px 9px; background: #14171c; border: 1px solid #2b3038;
+    border-radius: 7px; font-size: 12px; color: #b9c3cf; font-variant-numeric: tabular-nums; }
+  .stat b { color: #6fd28a; }
+  .toggle { position: absolute; right: 12px; top: 12px; z-index: 5; display: none; }
+  @media (max-width: 720px) {
+    #panel { left: 8px; right: 8px; width: auto; top: auto; bottom: 8px; max-height: 52vh; }
+    .toggle { display: block; }
+  }
+</style>
+</head>
+<body>
+<canvas id="map"></canvas>
+<button class="toggle" id="toggle">面板</button>
+
+<div id="panel">
+  <h3>① 在地图上找操场</h3>
+  <div class="row">
+    <label>图层</label>
+    <select id="src">
+      <option value="sat">卫星（推荐）</option>
+      <option value="osm">街道 OSM</option>
+      <option value="carto">街道 CARTO</option>
+    </select>
+  </div>
+  <div class="row">
+    <label>跳转</label>
+    <button id="goMain">主校区</button>
+    <button id="goGeo">我的位置</button>
+  </div>
+
+  <h3 style="margin-top:14px">② 对齐圆心和朝向</h3>
+  <div class="row">
+    <label>中心</label>
+    <input type="text" id="center" readonly>
+  </div>
+  <div class="row">
+    <label>朝向</label>
+    <input type="range" id="brg" min="0" max="359" step="0.5" value="359">
+    <span class="val" id="brgv">359°</span>
+  </div>
+  <div class="row">
+    <button id="pickBrg" style="flex:1">点方向</button>
+    <button id="reset" style="flex:1">回正南北</button>
+  </div>
+  <div class="hint" id="hint">点地图 = 设圆心；点「点方向」后再点地图 = 定长轴方向（和直道平行）。</div>
+
+  <h3 style="margin-top:14px">③ 生成</h3>
+  <div class="row">
+    <label>一周长</label>
+    <select id="len" style="flex:1">
+      <option value="400">400 m（标准）</option>
+      <option value="300">300 m</option>
+      <option value="250">250 m</option>
+      <option value="200">200 m</option>
+    </select>
+  </div>
+  <div class="row">
+    <label>目标距离</label>
+    <input type="number" id="target" value="3000" step="100" min="400">
+    <span class="val">米</span>
+  </div>
+  <div class="row">
+    <label>入口</label>
+    <span class="val" id="gatestr" style="flex:1;text-align:left">西北角</span>
+    <button id="pickGate">改到地图</button>
+  </div>
+  <div class="row">
+    <label>出口</label>
+    <span class="val" id="gate2str" style="flex:1;text-align:left">同入口</span>
+    <button id="pickGate2">改到地图</button>
+  </div>
+  <div class="row">
+    <label>抖动</label>
+    <input type="range" id="jit" min="0" max="100" step="5" value="35">
+    <span class="val" id="jitv">0.35 m</span>
+  </div>
+  <div class="row">
+    <button class="primary" id="gen" style="flex:1">生成轨迹</button>
+    <button id="reroll">换一条</button>
+  </div>
+  <div class="row">
+    <button class="primary" id="dl" style="flex:1" disabled>下载 KML</button>
+  </div>
+  <div class="stat" id="stat">还没生成。挑好圆心和朝向再点「生成轨迹」。</div>
+  <div class="hint">从出入口进 → 在跑道上绕 N 圈（随机切弯凑距离）→ 回出入口。切弯 = 不跑弯道，贴着足球场边线走直角。</div>
+</div>
+
+<script src="trackgen.js"></script>
+<script>
+(function () {
+  'use strict';
+  var cvs = document.getElementById('map');
+  var ctx = cvs.getContext('2d');
+  var S = {
+    lat: 38.876412, lon: 121.525348, z: 18,
+    src: 'sat', bearing: 359, trackLen: 400,
+    target: 3000, jitter: 0.35,
+    gate: { e: -50.0, n: 57.0 },        // 入口（跑道坐标系，米）
+    gate2: null,                       // 出口，null = 同入口
+    seed: 1, trace: null, pickBearing: false, pickGate: false, pickGate2: false
+  };
+  var SRC = {
+    sat: { max: 19, url: function (z, x, y) { return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/' + z + '/' + y + '/' + x; } },
+    osm: { max: 19, url: function (z, x, y) { return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png'; } },
+    carto: { max: 19, url: function (z, x, y) { return 'https://a.basemaps.cartocdn.com/rastertiles/voyager/' + z + '/' + x + '/' + y + '.png'; } }
+  };
+  var TILE = 256, imgs = new Map(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  function proj(lat, lon) {
+    var s = TILE * Math.pow(2, S.z);
+    var siny = Math.sin(lat * Math.PI / 180);
+    return {
+      x: (lon + 180) / 360 * s,
+      y: (0.5 - Math.log((1 + siny) / (1 - siny)) / (4 * Math.PI)) * s
+    };
+  }
+  function unproj(x, y) {
+    var s = TILE * Math.pow(2, S.z);
+    var n = Math.PI - 2 * Math.PI * y / s;
+    return {
+      lat: 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))),
+      lon: x / s * 360 - 180
+    };
+  }
+  function size() {
+    var w = cvs.clientWidth, h = cvs.clientHeight;
+    if (cvs.width !== Math.round(w * dpr) || cvs.height !== Math.round(h * dpr)) {
+      cvs.width = Math.round(w * dpr); cvs.height = Math.round(h * dpr);
+    }
+    return { w: w, h: h };
+  }
+  function getTile(url) {
+    var im = imgs.get(url);
+    if (im) return im;
+    im = new Image();
+    im.onload = function () { render(); };
+    im.onerror = function () { im.bad = true; render(); };
+    im.src = url;
+    imgs.set(url, im);
+    return im;
+  }
+
+  function drawTileLayer(w, h) {
+    var c = proj(S.lat, S.lon);
+    var ox = c.x - w / 2, oy = c.y - h / 2;
+    var x0 = Math.floor(ox / TILE), y0 = Math.floor(oy / TILE);
+    var x1 = Math.floor((ox + w) / TILE), y1 = Math.floor((oy + h) / TILE);
+    var maxN = Math.pow(2, S.z);
+    var t = SRC[S.src];
+    ctx.fillStyle = '#101214'; ctx.fillRect(0, 0, w, h);
+    for (var tx = x0; tx <= x1; tx++) {
+      for (var ty = y0; ty <= y1; ty++) {
+        if (ty < 0 || ty >= maxN) continue;
+        var xx = ((tx % maxN) + maxN) % maxN;
+        var url = t.url(S.z, xx, ty);
+        var im = getTile(url);
+        var px = Math.round(tx * TILE - ox), py = Math.round(ty * TILE - oy);
+        if (im.complete && im.naturalWidth) ctx.drawImage(im, px, py, TILE + 0.5, TILE + 0.5);
+        else { ctx.fillStyle = '#1a1d21'; ctx.fillRect(px, py, TILE, TILE); }
+      }
+    }
+    return { ox: ox, oy: oy };
+  }
+
+  function toScreen(lat, lon, o) {
+    var p = proj(lat, lon);
+    return [p.x - o.ox, p.y - o.oy];
+  }
+
+  function drawOval(o, color, width) {
+    var TG = window.TrackGen;
+    var g = TG.geom(S.trackLen);
+    var md = TG.metersPerDeg(S.lat);
+    var b = S.bearing * Math.PI / 180;
+    var ue = Math.sin(b), un = Math.cos(b), ve = un, vn = -ue;
+    ctx.beginPath();
+    var N = 240;
+    for (var i = 0; i <= N; i++) {
+      var t = i / N * 2 * Math.PI;
+      // 参数化：直道 + 半圆
+      var e, nn, k;
+      // 用极简方式：沿周长采样
+      var per = 2 * g.A * 2 + 2 * Math.PI * g.R;
+      var s = t / (2 * Math.PI) * per;
+      if (s < 2 * g.A) { e = g.R; nn = -g.A + s; }
+      else if (s < 2 * g.A + Math.PI * g.R) { k = (s - 2 * g.A) / g.R; e = g.R * Math.cos(k); nn = g.A + g.R * Math.sin(k); }
+      else if (s < 4 * g.A + Math.PI * g.R) { e = -g.R; nn = g.A - (s - 2 * g.A - Math.PI * g.R); }
+      else { k = Math.PI + (s - 4 * g.A - Math.PI * g.R) / g.R; e = g.R * Math.cos(k); nn = -g.A + g.R * Math.sin(k); }
+      var we = e * ve + nn * ue, wn = e * vn + nn * un;
+      var p = toScreen(S.lat + wn / md.lat, S.lon + we / md.lon, o);
+      if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+    }
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke();
+  }
+
+  function drawTrace(o) {
+    if (!S.trace) return;
+    var pts = S.trace.points;
+    ctx.beginPath();
+    for (var i = 0; i < pts.length; i++) {
+      var p = toScreen(pts[i][0], pts[i][1], o);
+      if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+    }
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineWidth = 6; ctx.stroke();
+    ctx.strokeStyle = '#22e0ff'; ctx.lineWidth = 3; ctx.stroke();
+    var a = toScreen(pts[0][0], pts[0][1], o), z2 = toScreen(pts[pts.length - 1][0], pts[pts.length - 1][1], o);
+    ctx.beginPath(); ctx.arc(a[0], a[1], 6, 0, 6.284);
+    ctx.fillStyle = '#33e06b'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(z2[0], z2[1], 5, 0, 6.284);
+    ctx.fillStyle = '#ffd23f'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  }
+
+  function gateLatLon(which) {
+    var g = which === 2 ? (S.gate2 || S.gate) : S.gate;
+    if (!g) return null;
+    var p = window.TrackGen.localToLatLon(g.e, g.n, S.lat, S.lon, S.bearing);
+    return { lat: p[0], lon: p[1] };
+  }
+
+  function drawGate(o) {
+    var g1 = gateLatLon(1), g2 = gateLatLon(2);
+    [[g1, '#ff8a3d', '入口'], [g2, '#6fd28a', '出口']].forEach(function (it) {
+      var g = it[0];
+      if (!g) return;
+      var p = toScreen(g.lat, g.lon, o);
+      ctx.beginPath();
+      ctx.rect(p[0] - 6, p[1] - 6, 12, 12);
+      ctx.fillStyle = it[1]; ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.font = '13px "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = 'rgba(0,0,0,.65)';
+      ctx.fillText(it[2], p[0] + 10, p[1] + 4);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(it[2], p[0] + 9, p[1] + 3);
+    });
+  }
+
+  function render() {
+    var sz = size(), w = sz.w, h = sz.h;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var o = drawTileLayer(w, h);
+    // 圆心十字
+    if (S.trace) drawTrace(o);
+    else if (S.trackLen) { drawOval(o, 'rgba(0,0,0,.65)', 6); drawOval(o, '#22e0ff', 3); }
+    drawGate(o);
+    var c = proj(S.lat, S.lon);
+    var cx = c.x - o.ox, cy = c.y - o.oy;
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, cy); ctx.lineTo(cx - 4, cy);
+    ctx.moveTo(cx + 4, cy); ctx.lineTo(cx + 12, cy);
+    ctx.moveTo(cx, cy - 12); ctx.lineTo(cx, cy - 4);
+    ctx.moveTo(cx, cy + 4); ctx.lineTo(cx, cy + 12);
+    ctx.strokeStyle = '#ff8a3d'; ctx.lineWidth = 2; ctx.stroke();
+  }
+
+  /* ---------- 交互 ---------- */
+  var drag = null;
+  cvs.addEventListener('pointerdown', function (ev) {
+    cvs.setPointerCapture(ev.pointerId);
+    drag = { x: ev.clientX, y: ev.clientY, moved: 0, sx: ev.clientX, sy: ev.clientY };
+  });
+  cvs.addEventListener('pointermove', function (ev) {
+    if (!drag) return;
+    var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+    drag.moved += Math.abs(dx) + Math.abs(dy);
+    if (drag.moved > 4) {
+      var sz = size();
+      var c = proj(S.lat, S.lon);
+      var p = unproj(c.x - dx, c.y - dy);
+      S.lat = p.lat; S.lon = p.lon;
+      drag.x = ev.clientX; drag.y = ev.clientY;
+      syncCenter();
+      render();
+    }
+  });
+  cvs.addEventListener('pointerup', function (ev) {
+    if (!drag) return;
+    var wasClick = drag.moved <= 4;
+    drag = null;
+    if (!wasClick) return;
+    var sz = size();
+    var c = proj(S.lat, S.lon);
+    var o = { ox: c.x - sz.w / 2, oy: c.y - sz.h / 2 };
+    var p = unproj(o.ox + ev.clientX, o.oy + ev.clientY);
+    if (S.pickBearing) {
+      var dl = (p.lon - S.lon) * Math.cos(S.lat * Math.PI / 180), db = (p.lat - S.lat);
+      var brg = (Math.atan2(dl, db) * 180 / Math.PI + 360) % 360;
+      S.bearing = Math.round(brg * 2) / 2;
+      S.pickBearing = false;
+      document.getElementById('pickBrg').classList.remove('on');
+      syncBearing(); render(); return;
+    }
+    if (S.pickGate || S.pickGate2) {
+      var lp = window.TrackGen.toLocal(p.lat, p.lon, S.lat, S.lon, S.bearing);
+      var which = S.pickGate2 ? 'pickGate2' : 'pickGate';
+      if (S.pickGate2) S.gate2 = { e: lp.e, n: lp.n }; else S.gate = { e: lp.e, n: lp.n };
+      S.pickGate = false; S.pickGate2 = false;
+      document.getElementById('pickGate').classList.remove('on');
+      document.getElementById('pickGate2').classList.remove('on');
+      S.trace = null;
+      document.getElementById('dl').disabled = true;
+      syncGate(); updateStat(); render(); return;
+    }
+    S.lat = p.lat; S.lon = p.lon;
+    S.trace = null;
+    document.getElementById('dl').disabled = true;
+    syncCenter(); updateStat(); render();
+  });
+  cvs.addEventListener('wheel', function (ev) {
+    ev.preventDefault();
+    zoomAt(ev.deltaY < 0 ? 1 : -1, ev.clientX, ev.clientY);
+  }, { passive: false });
+
+  function zoomAt(dz, mx, my) {
+    var sz = size();
+    var c = proj(S.lat, S.lon);
+    var o = { ox: c.x - sz.w / 2, oy: c.y - sz.h / 2 };
+    var target = unproj(o.ox + mx, o.oy + my);
+    S.z = Math.max(3, Math.min(SRC[S.src].max, S.z + dz));
+    var c2 = proj(target.lat, target.lon);
+    var cen = unproj(c2.x - mx + sz.w / 2, c2.y - my + sz.h / 2);
+    S.lat = cen.lat; S.lon = cen.lon;
+    syncCenter(); render();
+  }
+
+  /* ---------- 面板 ---------- */
+  function syncCenter() {
+    document.getElementById('center').value = S.lat.toFixed(6) + ', ' + S.lon.toFixed(6);
+  }
+  function syncBearing() {
+    document.getElementById('brg').value = S.bearing;
+    document.getElementById('brgv').textContent = S.bearing.toFixed(1) + '°';
+  }
+  function syncGate() {
+    var el = document.getElementById('gatestr');
+    if (!S.gate) { el.textContent = '未设置（首尾闭合）'; return; }
+    var g = gateLatLon(1);
+    el.textContent = g.lat.toFixed(5) + ', ' + g.lon.toFixed(5);
+    var e2 = document.getElementById('gate2str');
+    if (S.gate2) {
+      var g2 = gateLatLon(2);
+      e2.textContent = g2.lat.toFixed(5) + ', ' + g2.lon.toFixed(5);
+    } else {
+      e2.textContent = '同入口';
+    }
+  }
+  function updateStat() {
+    var el = document.getElementById('stat');
+    if (!S.trace) { el.innerHTML = '还没生成。挑好圆心和朝向再点「生成轨迹」。'; return; }
+    var t = S.trace;
+    el.innerHTML = '总长 <b>' + (t.total / 1000).toFixed(2) + ' km</b>' +
+      (t.laps ? ' · ' + t.laps + ' 圈 · 切弯 <b>' + t.cuts + '</b>/' + t.cutsAvail : ' · 切弯 <b>' + t.cuts + '</b> 次') +
+      (t.door != null ? ' · 门口往返 ' + (t.door * 2).toFixed(0) + ' m' : '') +
+      '<br>' + t.points.length + ' 个点 · 首尾相距 ' + t.gap.toFixed(0) + ' m';
+  }
+  function generate() {
+    var t0 = performance.now();
+    var r = window.TrackGen.genTrace({
+      lat: S.lat, lon: S.lon, bearing: S.bearing, trackLen: S.trackLen,
+      target: S.target, jitter: S.jitter, seed: S.seed,
+      gate: gateLatLon(1),
+      gate2: S.gate2 ? gateLatLon(2) : null
+    });
+    if (!r) { document.getElementById('stat').textContent = '生成失败，换个位置或减小目标距离再试。'; return; }
+    S.trace = r;
+    document.getElementById('dl').disabled = false;
+    updateStat();
+    render();
+    console.log('gen ms', (performance.now() - t0).toFixed(0));
+  }
+
+  document.getElementById('src').onchange = function () { S.src = this.value; render(); };
+  document.getElementById('brg').oninput = function () {
+    S.bearing = parseFloat(this.value); syncBearing();
+    S.trace = null; document.getElementById('dl').disabled = true; updateStat(); render();
+  };
+  document.getElementById('jit').oninput = function () {
+    S.jitter = this.value / 100; document.getElementById('jitv').textContent = (this.value / 100).toFixed(2) + ' m';
+  };
+  document.getElementById('pickGate2').onclick = function () {
+    S.pickGate2 = !S.pickGate2;
+    this.classList.toggle('on', S.pickGate2);
+  };
+  document.getElementById('pickGate').onclick = function () {
+    S.pickGate = !S.pickGate;
+    this.classList.toggle('on', S.pickGate);
+    document.getElementById('hint').textContent = S.pickGate
+      ? '点地图上你进操场的那个门口。'
+      : '从出入口进 → 在跑道上绕 N 圈（随机切弯凑距离）→ 回出入口。';
+  };
+  document.getElementById('len').onchange = function () {
+    S.trackLen = parseFloat(this.value);
+    S.trace = null; document.getElementById('dl').disabled = true; updateStat(); render();
+  };
+  document.getElementById('target').onchange = function () { S.target = parseFloat(this.value) || 3000; };
+  document.getElementById('pickBrg').onclick = function () {
+    S.pickBearing = !S.pickBearing;
+    this.classList.toggle('on', S.pickBearing);
+    document.getElementById('hint').textContent = S.pickBearing
+      ? '现在点地图上直道的方向（比如跑道一侧的尽头）。'
+      : '点地图 = 设圆心；点「点方向」后再点地图 = 定长轴方向。';
+  };
+  document.getElementById('reset').onclick = function () {
+    S.bearing = 0; syncBearing(); S.trace = null; document.getElementById('dl').disabled = true; render();
+  };
+  document.getElementById('goMain').onclick = function () {
+    S.lat = 38.876412; S.lon = 121.525348; S.z = 18; S.bearing = 359.3;
+    S.gate = { e: -50.0, n: 57.0 }; S.gate2 = null;
+    S.trace = null; document.getElementById('dl').disabled = true;
+    syncCenter(); syncBearing(); syncGate(); updateStat(); render();
+  };
+  document.getElementById('goGeo').onclick = function () {
+    if (!navigator.geolocation) { alert('这个浏览器不支持定位'); return; }
+    navigator.geolocation.getCurrentPosition(function (p) {
+      S.lat = p.coords.latitude; S.lon = p.coords.longitude; S.z = 18;
+      syncCenter(); render();
+    }, function (e) { alert('定位失败：' + e.message + '\n（file:// 打开的页面通常不给定位权限，直接点地图选就行）'); },
+      { enableHighAccuracy: true, timeout: 8000 });
+  };
+  document.getElementById('gen').onclick = generate;
+  document.getElementById('reroll').onclick = function () {
+    S.seed = (Math.random() * 1e6) | 0; generate();
+  };
+  document.getElementById('dl').onclick = function () {
+    if (!S.trace) return;
+    var kml = window.TrackGen.toKML(S.trace.points, 'DLUT track ' + (S.trace.total / 1000).toFixed(2) + 'km');
+    var blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'track-' + Math.round(S.trace.total) + 'm.kml';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+  };
+  document.getElementById('toggle').onclick = function () {
+    var p = document.getElementById('panel');
+    p.style.display = p.style.display === 'none' ? '' : 'none';
+  };
+  window.addEventListener('resize', render);
+
+  syncCenter(); syncBearing(); syncGate();
+  render();
+  // 首次进来直接给一条预览
+  setTimeout(function () { try { generate(); } catch (e) { console.log(e); } }, 300);
+})();
+</script>
+</body>
+</html>
